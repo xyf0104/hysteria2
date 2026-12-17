@@ -1,0 +1,23 @@
+#!/sbin/openrc-run
+
+description="Hysteria 2 server"
+supervisor=supervise-daemon
+command=/usr/local/bin/hysteria
+command_args="server --disable-update-check --log-level warn -c /etc/hysteria/server.json"
+command_user=hysteria:hysteria
+directory=/etc/hysteria
+required_files="/etc/hysteria/server.json /etc/hysteria/server.crt /etc/hysteria/server.key"
+no_new_privs=yes
+umask=027
+respawn_delay=5
+respawn_max=5
+respawn_period=60
+error_logger="/usr/bin/logger -t hysteria -p daemon.warn"
+export GOMEMLIMIT=160MiB
+export GOMAXPROCS=2
+
+depend() {
+    need net hy2-quota
+    after firewall sysctl
+    use dns
+}

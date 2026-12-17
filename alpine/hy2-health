@@ -1,0 +1,65 @@
+#!/bin/sh
+set -u
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+umask 077
+rcdir=/run/openrc
+last=-900
+
+active() {
+    test -e "$rcdir/started/hysteria" &&
+        test ! -e "$rcdir/stopping/hysteria" &&
+        test ! -e "$rcdir/starting/hysteria"
+}
+
+probe() {
+    # The loopback handshake works even while the public quota is exhausted.
+    timeout -k 2 6 openssl s_client -quic -alpn h3 -brief \
+        -connect 127.0.0.1:29999 -servername hk-hy2.home.arpa \
+        -CAfile /etc/hysteria/server.crt -verify_return_error \
+        </dev/null >/dev/null 2>&1 || return 1
+
+    # Heavy use alone isn't a failure. Require both system pressure and a large proxy.
+    avail=$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)
+    if [ "${avail:-999999}" -lt 40960 ]; then
+        pid=$(cat "$rcdir/options/hysteria/child_pid" 2>/dev/null) || return 0
+        rss=$(awk '/^VmRSS:/ {print $2}' "/proc/$pid/status" 2>/dev/null)
+        [ "${rss:-0}" -lt 225280 ] || return 2
+    fi
+    return 0
+}
+
+recover() {
+    # Never restart with an unverified quota or enable a manually stopped service.
+    timeout -k 2 15 /usr/local/sbin/hy2-quota sync || return 1
+    active || return 0
+    logger -t hy2-health -p daemon.warn "three failed checks ($1); restarting hysteria"
+    rc-service --ifstarted hysteria restart
+}
+
+check_once() {
+    active || return 0
+    for attempt in 1 2 3; do
+        probe && return 0
+        reason=$?
+        if [ "$attempt" -lt 3 ]; then sleep 10; fi
+        active || return 0
+    done
+    read -r up rest </proc/uptime
+    now=${up%.*}
+    [ $((now - last)) -ge 900 ] || return 0
+    last=$now
+    case $reason in
+        2) recover 'memory pressure' ;;
+        *) recover 'local QUIC timeout' ;;
+    esac
+}
+
+case ${1:-probe} in
+    probe) probe ;;
+    watch)
+        while :; do
+            check_once || logger -t hy2-health -p daemon.err 'service recovery failed'
+            sleep 120
+        done ;;
+    *) exit 2 ;;
+esac

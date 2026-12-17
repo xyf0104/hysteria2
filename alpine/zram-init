@@ -1,0 +1,8 @@
+load_on_start=yes
+unload_on_stop=no
+num_devices=1
+type0=swap
+size0=256
+algo0=zstd
+flag0=100
+labl0=zram_swap

@@ -1,0 +1,129 @@
+#!/usr/bin/python3 -I
+"""Monthly outbound quota for the Hong Kong Hysteria service."""
+import fcntl
+import json
+import os
+import pwd
+import subprocess
+import sys
+import syslog
+import time
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+STATE = Path('/var/lib/hy2-quota')
+DEVICE = 'eth0'
+LIMIT = 195_000_000_000  # Decimal GB; use 195 * 1024**3 only for an explicit GiB budget.
+ZONE = timezone(timedelta(hours=8))
+INTERVAL = 15
+UID = pwd.getpwnam('hysteria').pw_uid
+NFT = '/usr/sbin/nft'
+
+
+def current():
+    data = subprocess.check_output([NFT, '-j', 'list', 'tables'], timeout=5)
+    if not any(t.get('table', {}).get('name') == 'hy2_budget' and
+               t['table']['family'] == 'inet' for t in json.loads(data)['nftables']):
+        return None
+    data = subprocess.check_output([NFT, '-j', 'list', 'table', 'inet', 'hy2_budget'], timeout=5)
+    return next((x['quota'] for x in json.loads(data)['nftables'] if 'quota' in x), None)
+
+
+def install(name, used):
+    # The quota runs before the UID test so both proxy directions and other
+    # egress are accounted for. Only Hysteria is denied at the limit.
+    block = f'iifname "{DEVICE}" udp dport 29999 drop' if used >= LIMIT else ''
+    rules = f'''destroy table inet hy2_budget
+table inet hy2_budget {{
+    quota {name} {{ over {LIMIT} bytes used {used} bytes }}
+    chain limited {{
+        meta skuid {UID} counter drop
+        udp sport 29999 counter drop
+    }}
+    chain out {{
+        type filter hook output priority 100; policy accept;
+        oifname "{DEVICE}" quota name "{name}" jump limited
+    }}
+    chain in {{
+        type filter hook input priority 100; policy accept;
+        {block}
+    }}
+}}
+'''
+    subprocess.run([NFT, '-f', '-'], input=rules, text=True, check=True, timeout=5)
+
+
+def save(state):
+    tmp = STATE / 'state.tmp'
+    with tmp.open('w') as f:
+        json.dump(state, f)
+        f.flush()
+        os.fsync(f.fileno())
+    tmp.replace(STATE / 'state.json')
+    fd = os.open(STATE, os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def update(now, boot, tx, mode):
+    month = now.astimezone(ZONE).strftime('%Y%m')
+    name = 'm' + month
+    path = STATE / 'state.json'
+    prev = json.loads(path.read_text()) if path.exists() else None
+    live = current()
+    if prev and prev['month'] > month:
+        raise RuntimeError('clock is behind last checkpoint')
+    if not prev or prev['month'] != month:
+        used = tx if not prev or prev['boot'] != boot else 0
+    elif prev['boot'] != boot:
+        # Allow for the last unsaved interval at 100 Mbps after power loss.
+        reserve = 0 if prev['clean'] else 256 * 1024**2
+        used = prev['used'] + reserve + tx
+    else:
+        delta = tx - prev['tx'] if tx >= prev['tx'] else tx
+        used = prev['used'] + delta
+    valid = bool(live and live['name'] == name and live['bytes'] == LIMIT and live['inv'])
+    kernel = live.get('used', 0) if valid else 0
+    used = min(LIMIT, max(used, kernel))
+    blocked = used >= LIMIT
+    if mode == 'status':
+        print(json.dumps(dict(month=month, timezone='UTC+08:00', used_bytes=used,
+                              limit_bytes=LIMIT, remaining_bytes=LIMIT-used,
+                              enforced=valid, blocked=blocked, device=DEVICE)))
+        return
+    # Reconcile interface overhead; nft itself enforces the last packet.
+    if (not valid or not prev or prev['blocked'] != blocked or
+            used - kernel > min(256 * 1024, (LIMIT - used) // 2)):
+        install(name, used)
+    state = dict(month=month, boot=boot, used=used, tx=tx, blocked=blocked, clean=mode == 'stop')
+    if state != prev:
+        save(state)
+    if not prev or prev['month'] != month or prev['blocked'] != blocked:
+        syslog.syslog(f'period={month} used={used} limit={LIMIT} blocked={blocked}')
+
+
+def sync(mode):
+    with (STATE / 'lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        boot = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+        tx = int(Path(f'/sys/class/net/{DEVICE}/statistics/tx_bytes').read_text())
+        update(datetime.now(ZONE), boot, tx, mode)
+
+
+if __name__ == '__main__':
+    os.umask(0o077)
+    syslog.openlog('hy2-quota')
+    mode = sys.argv[1] if len(sys.argv) == 2 else 'status'
+    if mode == 'watch':
+        while True:
+            try:
+                sync('sync')
+            except Exception as exc:
+                syslog.syslog(syslog.LOG_ERR, str(exc))
+            time.sleep(INTERVAL - time.time() % INTERVAL)
+    elif mode in ('status', 'sync', 'stop'):
+        sync(mode)
+    else:
+        sys.exit('usage: hy2-quota [status|sync|stop|watch]')

@@ -1,0 +1,110 @@
+#!/usr/bin/python3 -I
+"""Create a private server config and export clients with a pinned certificate."""
+import grp
+import hashlib
+import ipaddress
+import json
+import os
+import re
+import secrets
+import ssl
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+BASE = Path('/etc/hysteria')
+SERVER = BASE / 'server.json'
+SNI = 'hk-hy2.home.arpa'
+PORT = 29999
+BLOCK = ('0.0.0.0/8', '10.0.0.0/8', '100.64.0.0/10', '127.0.0.0/8',
+         '169.254.0.0/16', '172.16.0.0/12', '192.168.0.0/16', '198.18.0.0/15',
+         '224.0.0.0/4', '240.0.0.0/4', '::1', 'fc00::/7', 'fe80::/10', 'ff00::/8')
+
+
+def public_ip(value):
+    ip = ipaddress.IPv4Address(value)
+    if not ip.is_global or ip.is_multicast:
+        sys.exit('Use the public IPv4 address shown in ECS.')
+    return str(ip)
+
+
+def build(ip):
+    return {
+        'listen': f'0.0.0.0:{PORT}',
+        'tls': {'cert': str(BASE / 'server.crt'), 'key': str(BASE / 'server.key'),
+                'sniGuard': 'strict'},
+        'auth': {'type': 'password', 'password': secrets.token_hex(24)},
+        'congestion': {'type': 'bbr', 'bbrProfile': 'standard'},
+        'ignoreClientBandwidth': True,
+        'quic': {'initStreamReceiveWindow': 1048576, 'maxStreamReceiveWindow': 4194304,
+                 'initConnReceiveWindow': 4194304, 'maxConnReceiveWindow': 12582912,
+                 'maxIncomingStreams': 256},
+        'outbounds': [{'name': 'internet', 'type': 'direct', 'direct': {'mode': '4'}}],
+        'acl': {'inline': [f'reject({addr})' for addr in (ip, *BLOCK)] + ['internet(all)']},
+    }
+
+
+def server_ip(config):
+    match = re.fullmatch(r'reject\(([0-9.]+)\)', config['acl']['inline'][0])
+    if not match:
+        sys.exit('Unexpected self-address rule; check server.json.')
+    return public_ip(match[1])
+
+
+def save(config):
+    group = grp.getgrnam('hysteria').gr_gid
+    with tempfile.NamedTemporaryFile(dir=BASE, mode='w', delete=False) as f:
+        try:
+            json.dump(config, f, indent=2)
+            f.write('\n')
+            f.flush()
+            os.fchown(f.fileno(), 0, group)
+            os.fchmod(f.fileno(), 0o640)
+            os.fsync(f.fileno())
+            os.replace(f.name, SERVER)
+        finally:
+            Path(f.name).unlink(missing_ok=True)
+
+
+def client(config):
+    der = ssl.PEM_cert_to_DER_cert((BASE / 'server.crt').read_text())
+    return {'server': f'{server_ip(config)}:{PORT}', 'auth': config['auth']['password'],
+            'tls': {'sni': SNI, 'insecure': True, 'pinSHA256': hashlib.sha256(der).hexdigest()},
+            'socks5': {'listen': '127.0.0.1:1080'}}
+
+
+def main(args):
+    os.umask(0o077)
+    if len(args) == 2 and args[0] in ('check', 'init', 'move'):
+        ip = public_ip(args[1])
+        if args[0] == 'check':
+            return
+        if args[0] == 'init':
+            if SERVER.exists():
+                sys.exit('Refusing to replace an existing configuration.')
+            save(build(ip))
+            return
+        config = json.loads(SERVER.read_text())
+        server_ip(config)
+        config['acl']['inline'][0] = f'reject({ip})'
+        save(config)
+        subprocess.run(['rc-service', 'hysteria', 'restart'], check=True)
+    elif args not in (['link'], ['qr'], ['client']):
+        sys.exit('usage: hy2-profile link|qr|client|move PUBLIC_IPV4')
+
+    profile = client(json.loads(SERVER.read_text()))
+    if args == ['client']:
+        print(json.dumps(profile, indent=2))
+        return
+    with tempfile.NamedTemporaryFile(dir='/run', mode='w', suffix='.json') as f:
+        json.dump(profile, f)
+        f.flush()
+        cmd = ['/usr/local/bin/hysteria', 'share', '--disable-update-check', '-c', f.name]
+        if args == ['qr']:
+            cmd.extend(['--qr', '--notext'])
+        subprocess.run(cmd, check=True)
+
+
+if __name__ == '__main__':
+    main(sys.argv[1:])

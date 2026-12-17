@@ -1,0 +1,25 @@
+#!/sbin/openrc-run
+
+description="Monthly egress budget for Hysteria 2 (UTC+8)"
+supervisor=supervise-daemon
+command=/usr/local/sbin/hy2-quota
+command_args=watch
+respawn_delay=3
+respawn_max=0
+umask=077
+error_logger="/usr/bin/logger -t hy2-quota -p daemon.err"
+
+depend() {
+    need localmount net
+    after firewall nftables hwclock
+    before hysteria
+}
+
+start_pre() {
+    checkpath -d -m 0700 -o root:root /var/lib/hy2-quota || return 1
+    "$command" sync
+}
+
+stop_post() {
+    "$command" stop
+}

@@ -1,0 +1,15 @@
+#!/sbin/openrc-run
+description="Local Hysteria QUIC and memory health check"
+supervisor=supervise-daemon
+command=/usr/local/sbin/hy2-health
+command_args=watch
+respawn_delay=10
+respawn_max=0
+stopgroup=yes
+umask=077
+error_logger="/usr/bin/logger -t hy2-health -p daemon.err"
+
+depend() {
+    need localmount
+    after hysteria hy2-quota
+}
