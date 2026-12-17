@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>阿里云香港 HY2 部署 · Agent 提示词</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --paper: #fff; --ink: #182128; --body: #35404b; --muted: #586774;
+      --line: #e1e6e9; --link: #115ac3; --success: #087552; --action: #135ccd;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --paper: #17191b; --ink: #f3f5f6; --body: #d2d7db; --muted: #abb7bf;
+        --line: #383e42; --link: #8bbfff; --success: #62dbac; --action: #2162c8;
+      }
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--paper); color: var(--ink); font: 16px/1.8 system-ui, sans-serif; }
+    main { width: min(100% - 40px, 780px); margin: auto; padding-bottom: 60px; }
+    nav, .row, a, button { display: flex; align-items: center; gap: 8px; }
+    nav, .row { justify-content: space-between; }
+    nav { padding: 22px 0; color: var(--muted); font-size: 14px; }
+    a { color: var(--link); text-decoration: none; font-size: 14px; }
+    a:hover { text-decoration: underline; }
+    .brand { color: var(--ink); font-size: 16px; font-weight: 650; }
+    svg { width: 18px; height: 18px; flex: none; stroke: currentColor; stroke-width: 2;
+          stroke-linecap: round; stroke-linejoin: round; fill: none; }
+    .brand svg { color: var(--success); width: 23px; height: 23px; }
+    header { position: sticky; top: 0; background: var(--paper); padding: 20px 0 16px; border-bottom: 1px solid var(--line); }
+    h1 { font-size: 26px; line-height: 1.4; margin: 0; }
+    button { justify-content: center; width: 148px; height: 44px; flex: none; background: var(--action); border: 0;
+             border-radius: 7px; font: 600 15px system-ui, sans-serif; color: white; cursor: pointer; }
+    button:hover { filter: brightness(1.09); }
+    button:disabled { opacity: .6; cursor: wait; }
+    button:focus-visible, a:focus-visible { outline: 3px solid var(--link); outline-offset: 4px; }
+    button.done { background: #107352; }
+    button.done .copy-icon, button:not(.done) .check-icon { display: none; }
+    #status { color: var(--muted); font-size: 14px; margin: 8px 0 0; }
+    #status:empty { display: none; }
+    #status.ok { color: var(--success); }
+    article { color: var(--body); white-space: pre-wrap; overflow-wrap: anywhere; padding: 24px 0; }
+    article strong { color: var(--ink); font-size: 18px; line-height: 2; }
+    article a { display: inline; font-family: ui-monospace, monospace; }
+    footer { border-top: 1px solid var(--line); padding-top: 18px; }
+    @media (max-width: 600px) {
+      nav { padding: 16px 0; }
+      header { padding: 10px 0 14px; }
+      .row { flex-direction: column; align-items: stretch; gap: 14px; }
+      h1 { font-size: 21px; }
+      button { width: 100%; }
+      article { padding-top: 18px; }
+    }
+    @media (max-height: 460px) { header { position: static; } }
+  </style>
+</head>
+<body>
+  <main>
+    <nav aria-label="项目">
+      <a class="brand" href="https://github.com/xyf0104/hysteria2">
+        <svg aria-hidden="true"><use href="icons.svg#square-terminal"/></svg>Hysteria 2
+      </a>
+      <a href="https://github.com/xyf0104/hysteria2/blob/main/docs/aliyun-hk.md">
+        <svg aria-hidden="true"><use href="icons.svg#book-open"/></svg>手动教程
+      </a>
+    </nav>
+    <header>
+      <div class="row">
+        <h1>阿里云香港 HY2 部署提示词</h1>
+        <button type="button" disabled>
+          <svg class="copy-icon" aria-hidden="true"><use href="icons.svg#copy"/></svg>
+          <svg class="check-icon" aria-hidden="true"><use href="icons.svg#check"/></svg>
+          <span>复制提示词</span>
+        </button>
+      </div>
+      <p id="status" role="status" aria-live="polite"></p>
+    </header>
+    <article aria-label="Agent 提示词" tabindex="0"></article>
+    <footer><a href="https://github.com/xyf0104/hysteria2/blob/main/docs/agent.txt">查看 GitHub 原文</a></footer>
+  </main>
+  <script>
+    const article = document.querySelector('article');
+    const button = document.querySelector('button');
+    const message = document.querySelector('#status');
+    const autoCopy = location.hash === '#copy';
+    let promptText;
+
+    function render(text) {
+      for (const part of text.split(/(^\d+\. .+$|https:\/\/github\.com\/[a-zA-Z0-9.\/_-]+)/gm)) {
+        if (/^\d+\. /.test(part)) {
+          const title = document.createElement('strong');
+          title.textContent = part;
+          article.append(title);
+        } else if (part.startsWith('https://github.com/')) {
+          const link = document.createElement('a');
+          link.textContent = link.href = part;
+          article.append(link);
+        } else {
+          article.append(part);
+        }
+      }
+    }
+
+    async function copy(automatic) {
+      try {
+        await navigator.clipboard.writeText(promptText);
+        button.classList.add('done');
+        button.querySelector('span').textContent = '再次复制';
+        message.className = 'ok';
+        message.textContent = '已复制完整提示词，粘贴到 Agent 并发送即可。';
+      } catch {
+        button.classList.remove('done');
+        button.querySelector('span').textContent = '复制提示词';
+        message.className = '';
+        if (automatic) {
+          message.textContent = '未能自动复制，请点击「复制提示词」。';
+        } else {
+          window.getSelection().selectAllChildren(article);
+          message.textContent = '浏览器禁止写入剪贴板。已选中全文，请手动复制。';
+        }
+      }
+    }
+
+    async function load() {
+      try {
+        const res = await fetch('./agent.txt', { cache: 'no-cache' });
+        if (!res.ok) throw new Error('Failed to load prompt');
+        promptText = await res.text();
+        if (!promptText.trim() || promptText.trimStart().startsWith('<')) throw new Error('Invalid prompt');
+        render(promptText);
+        button.disabled = false;
+        button.addEventListener('click', () => copy(false));
+        if (autoCopy) {
+          history.replaceState(null, '', location.pathname + location.search);
+          if (document.hasFocus()) await copy(true);
+          else window.addEventListener('focus', () => copy(true), { once: true });
+        }
+      } catch {
+        message.textContent = '提示词加载失败，请查看 GitHub 原文。';
+      }
+    }
+    load();
+  </script>
+</body>
+</html>
